@@ -1824,6 +1824,8 @@ with tab3:
 
         st.write("Dependent:", dependent_var)
         st.write("Independent Variables:", selected_vars)
+        st.write("Mean:", mean)
+        st.write("Standard Deviation:", std)
         
         lag_vars = [v for v in selected_vars if v.strip().lower().startswith("lag")]
         mev_vars = [v for v in selected_vars if v not in lag_vars]
