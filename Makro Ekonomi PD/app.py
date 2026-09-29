@@ -11,6 +11,9 @@ import numpy as np
 import matplotlib.pyplot as plt
 import itertools
 import statsmodels.api as sm
+import io
+import scipy.stats
+import pickle
 from sklearn.preprocessing import StandardScaler
 from sklearn.metrics import mean_squared_error
 from statsmodels.tsa.stattools import adfuller, kpss
@@ -23,6 +26,7 @@ from statsmodels.stats.diagnostic import (
 from statsmodels.stats.outliers_influence import variance_inflation_factor
 from statsmodels.tsa.statespace.sarimax import SARIMAX
 from statsmodels.tsa.holtwinters import ExponentialSmoothing
+
 from scipy.stats import shapiro
 from pmdarima import auto_arima
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image, PageBreak
@@ -31,9 +35,8 @@ from reportlab.lib import colors
 from reportlab.lib.units import inch
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfbase import pdfmetrics
-import io
 from datetime import datetime
-import pickle
+
 
 # =========================================================
 # CONFIG
@@ -457,6 +460,36 @@ def fmt6(x):
 def fmt_pct(x):
     return f"{x*100:.2f}%"
 
+def create_forecast_dataframe(series, result, interval):
+    forecast_period = len(result["forecast"])
+
+    actual_df = pd.DataFrame({
+        "Period": np.arange(1, len(series) + 1),
+        "Actual": np.asarray(series),
+        "InSample_Prediction": np.asarray(result["fitted"])
+    })
+
+    forecast_df = pd.DataFrame({
+        "Period": np.arange(
+            len(series) + 1,
+            len(series) + forecast_period + 1
+        ),
+        "Actual": np.nan,
+        "InSample_Prediction": np.nan,
+        "Forecast": np.asarray(result["forecast"]),
+        f"Lower_{interval}": np.asarray(result["lower"]),
+        f"Upper_{interval}": np.asarray(result["upper"])
+    })
+
+    actual_df["Forecast"] = np.nan
+    actual_df[f"Lower_{interval}"] = np.nan
+    actual_df[f"Upper_{interval}"] = np.nan
+
+    return pd.concat(
+        [actual_df, forecast_df],
+        ignore_index=True
+    )
+
 def create_download_file(df_arima, df_sarima, df_ets):
     
     output = io.BytesIO()
@@ -648,6 +681,18 @@ with tab1:
 
     st.header("Macro Time Series Forecast")
 
+    if "macro_results" not in st.session_state:
+        st.session_state["macro_results"] = None
+
+    if "macro_series" not in st.session_state:
+        st.session_state["macro_series"] = None
+
+    if "macro_prediction_interval" not in st.session_state:
+        st.session_state["macro_prediction_interval"] = 95    
+
+    if "macro_forecast_period" not in st.session_state:
+        st.session_state["macro_forecast_period"] = None
+
     if file:
 
         df = pd.read_csv(file)
@@ -706,7 +751,7 @@ with tab1:
             st.pyplot(fig)
 
             # ADF ulang
-            st.subheader("ADF Test After Differencing")
+            st.subheader("Test After Differencing")
 
             adf_diff = adfuller(series_used)
 
@@ -717,6 +762,20 @@ with tab1:
                 st.success("Differenced series is Stationary")
             else:
                 st.warning("Differenced series is STILL Non-stationary")
+
+            try:
+                kpss_stat_diff, kpss_p_diff, _, _ = kpss(series_used, regression='c')
+
+                st.write("KPSS Statistic:", fmt6(kpss_stat_diff))
+                st.write("p-value:", fmt6(kpss_p_diff))
+
+                if kpss_p_diff > 0.05:
+                    st.success("KPSS: Differenced Series is Stationary")
+                else:
+                    st.warning("KPSS: Differenced Series is Non-stationary")
+
+            except:
+                st.warning("KPSS Test not valid for this sample size")
 
         else:
             series_used = series
@@ -751,10 +810,21 @@ with tab1:
         st.divider()
         st.subheader("ETS Parameters")
         trend = st.selectbox("Trend",["add","mul",None],key="ets_trend_tab1")
-        seasonal = st.selectbox("Seasonal",["add","mul",None],key="ets_seasonal_tab1")
+        seasonal = st.selectbox("Seasonal",[None,"add","mul"],key="ets_seasonal_tab1")
         seasonal_period = st.number_input("Seasonal Period ETS",0,24,0,key="ets_period_tab1")
 
+        st.divider()
+        st.subheader("Forecast Parameters")
         forecast_period = st.number_input("Forecast Period",1,50,6,key="forecast_tab1")
+        prediction_interval = st.selectbox(
+            "Prediction Interval",
+            [80, 90, 95, 99],
+            index=2,
+            format_func=lambda x: f"{x}%",
+            key="prediction_interval_tab1"
+        )
+
+        alpha = 1 - prediction_interval / 100        
 
         # ---------------- Run Models ----------------
         if st.button("Run All Forecast Models", key="run_tab1"):
@@ -783,17 +853,35 @@ with tab1:
             results = {}
 
             # ================= AUTO ARIMA =================
-            auto_model = auto_arima(series, seasonal=False, suppress_warnings=True)
-            auto_fitted = auto_model.predict_in_sample()
-            auto_forecast = auto_model.predict(n_periods=forecast_period)
+            auto_model = auto_arima(
+                series,
+                seasonal=False,
+                suppress_warnings=True
+            )
 
-            auto_rmse, auto_mae, auto_mape = calculate_metrics(series, auto_fitted)
+            auto_fitted = auto_model.predict_in_sample()
+
+            auto_forecast, auto_conf_int = auto_model.predict(
+                n_periods=forecast_period,
+                return_conf_int=True,
+                alpha=alpha
+            )
+
+            auto_lower = auto_conf_int[:, 0]
+            auto_upper = auto_conf_int[:, 1]
+
+            auto_rmse, auto_mae, auto_mape = calculate_metrics(
+                series, auto_fitted
+            )
+
             auto_lb = ljung_box(auto_model.resid())
 
             results["Auto ARIMA"] = {
                 "model": auto_model,
                 "fitted": auto_fitted,
                 "forecast": auto_forecast,
+                "lower": auto_lower,
+                "upper": auto_upper,
                 "AIC": auto_model.aic(),
                 "BIC": auto_model.bic(),
                 "RMSE": auto_rmse,
@@ -805,22 +893,37 @@ with tab1:
             # ================= SARIMA =================
             sarima_model = SARIMAX(
                 series,
-                order=(p,d,q),
-                seasonal_order=(P,D,Q,s)
+                order=(p, d, q),
+                seasonal_order=(P, D, Q, s)
             ).fit()
 
             sarima_fitted = sarima_model.fittedvalues
-            sarima_forecast = sarima_model.get_forecast(
-                steps=forecast_period
-            ).predicted_mean
 
-            sarima_rmse, sarima_mae, sarima_mape = calculate_metrics(series, sarima_fitted)
+            sarima_prediction = sarima_model.get_forecast(
+                steps=forecast_period
+            )
+
+            sarima_forecast = sarima_prediction.predicted_mean
+
+            sarima_conf_int = sarima_prediction.conf_int(
+                alpha=alpha
+            )
+
+            sarima_lower = sarima_conf_int.iloc[:, 0].to_numpy()
+            sarima_upper = sarima_conf_int.iloc[:, 1].to_numpy()
+
+            sarima_rmse, sarima_mae, sarima_mape = calculate_metrics(
+                series, sarima_fitted
+            )
+
             sarima_lb = ljung_box(sarima_model.resid)
 
             results["SARIMA"] = {
                 "model": sarima_model,
                 "fitted": sarima_fitted,
                 "forecast": sarima_forecast,
+                "lower": sarima_lower,
+                "upper": sarima_upper,
                 "AIC": sarima_model.aic,
                 "BIC": sarima_model.bic,
                 "RMSE": sarima_rmse,
@@ -834,19 +937,47 @@ with tab1:
                 series,
                 trend=trend,
                 seasonal=seasonal,
-                seasonal_periods=seasonal_period
+                seasonal_periods=(
+                    int(seasonal_period)
+                    if seasonal_period > 0 and seasonal is not None
+                    else None
+                )
             ).fit()
 
             ets_fitted = ets_model.fittedvalues
             ets_forecast = ets_model.forecast(forecast_period)
 
-            ets_rmse, ets_mae, ets_mape = calculate_metrics(series, ets_fitted)
-            ets_lb = ljung_box(series - ets_fitted)
+            # Residual ETS
+            ets_residuals = (
+                pd.Series(series).reset_index(drop=True)
+                - pd.Series(ets_fitted).reset_index(drop=True)
+            ).dropna()
+
+            # Standard error aproksimasi
+            ets_sigma = np.sqrt(np.mean(ets_residuals ** 2))
+
+            # Z-score untuk prediction interval dua sisi
+            z_value = scipy.stats.norm.ppf(1 - alpha / 2)
+
+            # Aproksimasi ketidakpastian yang meningkat sesuai horizon
+            horizon = np.arange(1, forecast_period + 1)
+            ets_se = ets_sigma * np.sqrt(horizon)
+
+            ets_lower = np.asarray(ets_forecast) - z_value * ets_se
+            ets_upper = np.asarray(ets_forecast) + z_value * ets_se
+
+            ets_rmse, ets_mae, ets_mape = calculate_metrics(
+                series, ets_fitted
+            )
+
+            ets_lb = ljung_box(ets_residuals)
 
             results["ETS"] = {
                 "model": ets_model,
                 "fitted": ets_fitted,
                 "forecast": ets_forecast,
+                "lower": ets_lower,
+                "upper": ets_upper,
                 "AIC": ets_model.aic,
                 "BIC": ets_model.bic,
                 "RMSE": ets_rmse,
@@ -925,32 +1056,143 @@ with tab1:
             fig = sm.qqplot(residuals, line="s")
             st.pyplot(fig)
 
+            # Simpan hasil agar tetap tersedia setelah Streamlit rerun
+            st.session_state["macro_results"] = results
+            st.session_state["macro_series"] = series.copy()
+            st.session_state["macro_prediction_interval"] = prediction_interval
+            st.session_state["macro_forecast_period"] = forecast_period
+
+        # =====================================================
+        # DISPLAY SAVED FORECAST RESULTS
+        # =====================================================
+
+        saved_results = st.session_state.get("macro_results")
+        saved_series = st.session_state.get("macro_series")
+        saved_interval = st.session_state.get("macro_prediction_interval")
+        saved_forecast_period = st.session_state.get("macro_forecast_period")
+
+        if saved_results is not None and saved_series is not None:
+
             # =====================================================
-            # COMBINED PLOT
+            # COMBINED PLOT WITH MODEL FILTER
             # =====================================================
 
             st.divider()
-            st.subheader("Combined Plot")
+            st.subheader("Combined Forecast Plot")
 
-            fig, ax = plt.subplots()
-            ax.plot(series, label="Actual", linewidth=3)
+            available_models = list(saved_results.keys())
 
-            colors = ["red", "green", "purple"]
-            i = 0
+            selected_models = st.multiselect(
+                "Select Forecast Methods",
+                options=available_models,
+                default=available_models,
+                key="selected_models_tab1"
+            )
 
-            for name, res in results.items():
-                ax.plot(res["fitted"], label=f"{name} Fitted", color=colors[i])
+            if selected_models:
+
+                fig, ax = plt.subplots(figsize=(12, 6))
+
                 ax.plot(
-                    range(len(series), len(series)+len(res["forecast"])),
-                    res["forecast"],
-                    linestyle="dashed",
-                    color=colors[i],
-                    label=f"{name} Forecast"
+                    range(len(saved_series)),
+                    saved_series,
+                    label="Actual",
+                    color="black",
+                    linewidth=2
                 )
-                i += 1
 
-            ax.legend()
-            st.pyplot(fig)
+                colors = {
+                    "Auto ARIMA": "red",
+                    "SARIMA": "green",
+                    "ETS": "purple"
+                }
+
+                for name in selected_models:
+
+                    res = saved_results[name]
+                    color = colors[name]
+
+                    # In-sample fitted
+                    ax.plot(
+                        range(len(res["fitted"])),
+                        np.asarray(res["fitted"]),
+                        label=f"{name} Fitted",
+                        color=color,
+                        alpha=0.7
+                    )
+
+                    # Forecast horizon
+                    x_forecast = np.arange(
+                        len(saved_series),
+                        len(saved_series) + len(res["forecast"])
+                    )
+
+                    # Forecast point
+                    ax.plot(
+                        x_forecast,
+                        np.asarray(res["forecast"]),
+                        linestyle="--",
+                        color=color,
+                        linewidth=2,
+                        label=f"{name} Forecast"
+                    )
+
+                    # Prediction interval
+                    ax.fill_between(
+                        x_forecast,
+                        np.asarray(res["lower"]),
+                        np.asarray(res["upper"]),
+                        color=color,
+                        alpha=0.12,
+                        label=f"{name} {saved_interval}% PI"
+                    )
+
+                ax.set_title(
+                    f"Forecast Comparison ({saved_interval}% Prediction Interval)"
+                )
+                ax.set_xlabel("Period")
+                ax.set_ylabel("Value")
+                ax.legend(loc="best", fontsize=8)
+                ax.grid(alpha=0.2)
+
+                st.pyplot(fig)
+                plt.close(fig)
+
+            else:
+                st.info("Please select at least one forecast method.")
+
+            # =====================================================
+            # FORECAST TABLE WITH PREDICTION INTERVAL
+            # =====================================================
+
+            st.divider()
+            st.subheader("Forecast Results with Prediction Interval")
+
+            forecast_tables = []
+
+            for name, res in saved_results.items():
+
+                temp = pd.DataFrame({
+                    "Model": name,
+                    "Forecast_Period": np.arange(
+                        1, len(res["forecast"]) + 1
+                    ),
+                    "Forecast": np.asarray(res["forecast"]),
+                    f"Lower_{saved_interval}": np.asarray(res["lower"]),
+                    f"Upper_{saved_interval}": np.asarray(res["upper"])
+                })
+
+                forecast_tables.append(temp)
+
+            forecast_table = pd.concat(
+                forecast_tables,
+                ignore_index=True
+            )
+
+            st.dataframe(
+                forecast_table.round(6),
+                use_container_width=True
+            )
 
             # =====================================================
             # MODEL SUMMARIES
@@ -959,40 +1201,51 @@ with tab1:
             st.divider()
             st.subheader("Model Summaries")
 
-            for name, res in results.items():
+            for name, res in saved_results.items():
                 with st.expander(f"{name} Summary"):
-                    st.text(res["model"].summary())                
+                    st.text(res["model"].summary())
 
-            df_arima = pd.DataFrame({
-                "Actual": series,
-                "InSample_Prediction": auto_fitted,
-                "Forecast": auto_forecast
-            })
+            # =====================================================
+            # DOWNLOAD FORECAST RESULT
+            # =====================================================
 
-            df_sarima = pd.DataFrame({
-                "Actual": series,
-                "InSample_Prediction": sarima_fitted,
-                "Forecast": sarima_forecast
-            })
+            df_arima = create_forecast_dataframe(
+                saved_series,
+                saved_results["Auto ARIMA"],
+                saved_interval
+            )
 
-            df_ets = pd.DataFrame({
-                "Actual": series,
-                "InSample_Prediction": ets_fitted,
-                "Forecast": ets_forecast
-            })
+            df_sarima = create_forecast_dataframe(
+                saved_series,
+                saved_results["SARIMA"],
+                saved_interval
+            )
+
+            df_ets = create_forecast_dataframe(
+                saved_series,
+                saved_results["ETS"],
+                saved_interval
+            )
 
             st.divider()
-
             st.subheader("Download Forecast Result")
 
-            excel_file = create_download_file(df_arima, df_sarima, df_ets)
+            excel_file = create_download_file(
+                df_arima,
+                df_sarima,
+                df_ets
+            )
 
             st.download_button(
                 label="⬇️ Download Forecast Result (Excel)",
                 data=excel_file,
                 file_name="macro_forecast_result.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                key="download_macro_forecast_tab1"
             )
+
+        else:
+            st.info("Click 'Run All Forecast Models' to generate forecasts.")
 
 # =========================================================
 # ========================= TAB 2 =========================
