@@ -567,6 +567,8 @@ def run(project_id):
 
         df_perf["rating"] = df_perf["prob"].apply(lambda x: map_with_rules(x, rating_rules))
 
+        pd.set_option("styler.render.max_elements", 1300000)
+
         st.dataframe(df_perf.style.format({"prob": "{:.10f}"}))
 
     # ======================
@@ -580,7 +582,6 @@ def run(project_id):
         coef_df = model_data["coef_df"]
         intercept = model_data["intercept"]
 
-        BaseScore = 600
         ReferenceScore = 600
         PDO = 50
         ReferenceOdds = 50
@@ -595,17 +596,16 @@ def run(project_id):
         InterceptScore = (
             Offset
             - Factor * intercept
-        )        
+        ).round(0)        
 
         st.info(f"""
         ### Scorecard Configuration
 
-        - Base Score      : {BaseScore}
         - PDO             : {PDO}
         - Reference Odds  : {ReferenceOdds}:1
         - Factor          : {Factor:.6f}
         - Offset          : {Offset:.4f}
-        - Intercept Score : {InterceptScore:.4f}
+        - Intercept Score : {InterceptScore:.0f}
         """)
 
         df_score = woe_result.merge(
@@ -615,7 +615,7 @@ def run(project_id):
         )
 
         # 🔥 BIN-LEVEL SCALING
-        df_score['Score'] = - Factor * df_score['Coefficient_final'] * df_score['woe']
+        df_score['Score'] = (- Factor * df_score['Coefficient_final'] * df_score['woe']).round(0)
         df_score = df_score.dropna()
 
         st.dataframe(
@@ -649,6 +649,21 @@ def run(project_id):
                 "PD_from_Score": "{:.4%}"
             }),
             width="stretch"
+        )
+
+        csv = df_score_result[
+                        [
+                            "Score_total",
+                            "Odds",
+                            "PD_from_Score"
+                        ]
+                    ].to_csv(index=True).encode("utf-8")
+
+        st.download_button(
+            label="Download Score Result",
+            data=csv,
+            file_name="score result.csv",
+            mime="text/csv"
         )
 
         # ===== RANGE SETUP =====
@@ -736,6 +751,8 @@ def run(project_id):
         df_perf["cum_bad"] = df_perf["freq_bad_cum"] / total_bad
 
         df_perf["score_range"] = df_perf["score"].apply(lambda x: map_with_rules(x, score_rules))
+
+        pd.set_option("styler.render.max_elements", 1300000)
 
         st.dataframe(df_perf.style.format({"prob": "{:.10f}"}))
 
