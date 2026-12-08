@@ -172,12 +172,36 @@ def run(project_id):
         with st.expander("Train Data"):
             st.dataframe(train.head(100), width="stretch")
 
+            st.download_button(
+                label="⬇️ Download Train Data",
+                data=train.to_csv(index=False).encode("utf-8-sig"),
+                file_name="train_data.csv",
+                mime="text/csv",
+                key="download_train"
+            )
+
         with st.expander("Test Data"):
             st.dataframe(test.head(100), width="stretch")
+
+            st.download_button(
+                label="⬇️ Download Test Data",
+                data=test.to_csv(index=False).encode("utf-8-sig"),
+                file_name="test_data.csv",
+                mime="text/csv",
+                key="download_test"
+            )
 
         if val is not None:
             with st.expander("Validation Data"):
                 st.dataframe(val.head(100), width="stretch")
+
+                st.download_button(
+                    label="⬇️ Download Validation Data",
+                    data=val.to_csv(index=False).encode("utf-8-sig"),
+                    file_name="validation_data.csv",
+                    mime="text/csv",
+                    key="download_validation"
+                )
 
         # ======================
         # SAVE
