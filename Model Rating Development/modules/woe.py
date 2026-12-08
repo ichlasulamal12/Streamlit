@@ -79,7 +79,7 @@ def run(project_id):
         "Smoothing (alpha)",
         min_value=0.0,
         max_value=2.0,
-        value=0.5,
+        value=0.05,
         step=0.05
     )
 
@@ -204,7 +204,7 @@ def run(project_id):
 
         iv_df["category"] = iv_df["iv"].apply(categorize_iv)
 
-        recommended_keep = iv_df[iv_df["iv"] >= 0.1]["variable"].tolist()
+        recommended_keep = iv_df[iv_df["iv"] >= 0.02]["variable"].tolist()
         recommended_drop = iv_df[iv_df["iv"] < 0.02]["variable"].tolist()
 
         st.write("### ✅ Recommended Variables (Keep)")
