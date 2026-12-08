@@ -208,7 +208,7 @@ def run(project_id):
                 selected_vars
             )
 
-            st.success("Variables and WOE dataset saved (persistent)!")
+            st.success("Variables and WOE dataset saved")
 
         except Exception as e:
             st.error(f"Failed to save dataset: {e}")
